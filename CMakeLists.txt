@@ -18,6 +18,7 @@ add_library(
     src/parser/parser.cpp
     src/semantic/semantic_analyzer.cpp
     src/ir/ir_printer.cpp
+    src/ir/ir_lowering.cpp
 )
 
 target_include_directories(
@@ -176,18 +177,31 @@ if(BUILD_TESTING)
 
     gtest_discover_tests(semantic_tests)
 
-    #IR tests
+    # IR Printing Tests
 
-    add_executable(ir_tests
-        tests/ir_tests.cpp
+    add_executable(ir_printing_tests
+        tests/ir_printing_tests.cpp
     )
 
-    target_link_libraries(ir_tests PRIVATE
+    target_link_libraries(ir_printing_tests PRIVATE
         compiler_core
         GTest::gtest_main
     )
 
+    gtest_discover_tests(ir_printing_tests)
 
-    gtest_discover_tests(ir_tests)
+
+    # IR Lowering Tests
+
+    add_executable(ir_lowering_tests
+        tests/ir_lowering_tests.cpp
+    )
+
+    target_link_libraries(ir_lowering_tests PRIVATE
+        compiler_core
+        GTest::gtest_main
+    )
+
+    gtest_discover_tests(ir_lowering_tests)
 
 endif()

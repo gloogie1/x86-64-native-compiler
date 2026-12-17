@@ -248,6 +248,10 @@ SemanticResult SemanticAnalyzer::analyze_statement(const Stmt& statement) {
         return std::nullopt;
     }
 
+    if (const auto* block_stmt = dynamic_cast<const BlockStmt*>(&statement)) {
+        return analyze_block(*block_stmt);
+    }
+
     return SemanticError{
         statement.span,
         "unsupported statement type"

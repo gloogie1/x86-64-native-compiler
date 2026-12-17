@@ -510,6 +510,19 @@ StmtParseResult Parser::parse_statement() {
             }
             return parse_expression_statement();
 
+        case TokenKind::LeftBrace: {
+            BlockParseResult body_result = parse_block();
+
+            if (std::holds_alternative<ParseError>(body_result)) {
+                return std::get<ParseError>(body_result);
+            }
+
+            std::unique_ptr<BlockStmt> result =
+                std::move(std::get<std::unique_ptr<BlockStmt>>(body_result));
+
+            return StmtPtr{std::move(result)};
+        }
+
         default:
             return parse_expression_statement();
     }
