@@ -218,8 +218,6 @@ TEST(IRVerifierTest, InvalidFalseBranchTarget) {
     expect_invalid(program, "invalid false branch target");
 }
 
-// Exercises. Replace each GTEST_SKIP() line with your setup and keep the assertions.
-
 TEST(IRVerifierTest, ParameterOrderCanDifferFromLocalOrder) {
     auto program = make_parameter_program();
     auto& function = program.functions[0];
@@ -270,6 +268,336 @@ TEST(IRVerifierTest, ValidLoopBackEdge) {
     ASSERT_NE(back_edge, nullptr);
     EXPECT_EQ(back_edge->target, blocks[1].id);
     expect_valid(program);
+}
+
+// Lab 3.3A. A ValueId belongs to one function, across all its blocks.
+
+TEST(IRDefinitionsTest, SparseValueIds) {
+    auto program = make_valid_program();
+    program.functions[0].blocks[0].instructions = {
+        ConstI64{ValueId{42}, 7},
+        Unary{ValueId{5}, UnaryOp::Negate, ValueId{42}}
+    };
+    expect_valid(program);
+}
+
+TEST(IRDefinitionsTest, DuplicateInSameBlock) {
+    auto program = make_valid_program();
+    program.functions[0].blocks[0].instructions = {
+        ConstI64{ValueId{0}, 1}, ConstI64{ValueId{0}, 2}
+    };
+    expect_invalid(program, "duplicate definition of %v0");
+}
+
+TEST(IRDefinitionsTest, DuplicateInDifferentBlocks) {
+    auto program = make_conditional_program();
+    auto& blocks = program.functions[0].blocks;
+    blocks[1].instructions.push_back(ConstI64{ValueId{1}, 10});
+    blocks[2].instructions.push_back(ConstI64{ValueId{1}, 20});
+    expect_invalid(program, "duplicate definition of %v1");
+}
+
+TEST(IRDefinitionsTest, SameIdInSeparateFunctions) {
+    auto program = make_valid_program();
+    program.functions[0].blocks[0].instructions.push_back(ConstI64{ValueId{0}, 7});
+    auto other = program.functions[0];
+    other.name = "other";
+    other.id = FunctionId{1};
+    program.functions.push_back(std::move(other));
+    expect_valid(program);
+}
+
+TEST(IRDefinitionsTest, InvalidLoadLocal) {
+    auto program = make_valid_program();
+    program.functions[0].blocks[0].instructions.push_back(LoadLocal{ValueId{0}, LocalId{0}});
+    expect_invalid(program, "invalid load local ID");
+}
+
+TEST(IRDefinitionsTest, InvalidStoreLocal) {
+    auto program = make_valid_program();
+    program.functions[0].blocks[0].instructions = {
+        ConstI64{ValueId{0}, 7}, StoreLocal{LocalId{0}, ValueId{0}}
+    };
+    expect_invalid(program, "invalid store local ID");
+}
+
+TEST(IRDefinitionsTest, RepeatedStoresDoNotRedefineAValue) {
+    auto program = make_parameter_program();
+    program.functions[0].blocks[0].instructions = {
+        LoadLocal{ValueId{0}, LocalId{0}},
+        StoreLocal{LocalId{0}, ValueId{0}},
+        StoreLocal{LocalId{0}, ValueId{0}}
+    };
+    expect_valid(program);
+}
+
+TEST(IRDefinitionsTest, InvalidCallee) {
+    auto program = make_valid_program();
+    program.functions[0].blocks[0].instructions.push_back(
+        Call{std::nullopt, FunctionId{1}, {}}
+    );
+    expect_invalid(program, "invalid callee ID");
+}
+
+// The caller is void. The later callee returns a value that the caller discards.
+IRProgram make_call_program() {
+    auto program = make_valid_program();
+    auto callee = program.functions[0];
+    callee.id = FunctionId{1};
+    callee.name = "answer";
+    callee.return_type = IRType::I64;
+    callee.blocks[0].instructions.push_back(ConstI64{ValueId{0}, 42});
+    callee.blocks[0].terminator = ReturnTerminator{ValueId{0}};
+    program.functions.push_back(std::move(callee));
+    program.functions[0].blocks[0].instructions.push_back(
+        Call{ValueId{0}, FunctionId{1}, {}}
+    );
+    return program;
+}
+
+TEST(IRDefinitionsTest, NonVoidCallNeedsResultEvenIfUnused) {
+    auto program = make_call_program();
+    ASSERT_NO_FATAL_FAILURE(expect_valid(program));
+    std::get<Call>(program.functions[0].blocks[0].instructions[0]).result.reset();
+    expect_invalid(program, "invalid call result");
+}
+
+TEST(IRDefinitionsTest, VoidCallCannotDefineResult) {
+    auto program = make_valid_program();
+    auto& instructions = program.functions[0].blocks[0].instructions;
+    instructions.push_back(Call{std::nullopt, FunctionId{0}, {}});
+    ASSERT_NO_FATAL_FAILURE(expect_valid(program));
+    std::get<Call>(instructions[0]).result = ValueId{0};
+    expect_invalid(program, "invalid call result");
+}
+
+TEST(IRDefinitionsTest, CallResultCannotBeRedefined) {
+    auto program = make_call_program();
+    program.functions[0].blocks[0].instructions.push_back(ConstI64{ValueId{0}, 8});
+    expect_invalid(program, "duplicate definition of %v0");
+}
+
+// Lab 3.3B. Uses include operands of instructions and terminators.
+
+TEST(IRUsesTest, UndefinedUnaryOperand) {
+    auto program = make_valid_program();
+    program.functions[0].blocks[0].instructions.push_back(
+        Unary{ValueId{1}, UnaryOp::Negate, ValueId{7}}
+    );
+    expect_invalid(program, "undefined value %v7");
+}
+
+TEST(IRUsesTest, BothBinaryOperandsAreChecked) {
+    auto program = make_valid_program();
+    auto& instructions = program.functions[0].blocks[0].instructions;
+    instructions = {
+        ConstI64{ValueId{0}, 3},
+        Binary{ValueId{1}, BinaryOp::Add, ValueId{0}, ValueId{0}}
+    };
+    ASSERT_NO_FATAL_FAILURE(expect_valid(program));
+    auto& binary = std::get<Binary>(instructions[1]);
+    binary.left = ValueId{7};
+    expect_invalid(program, "undefined value %v7");
+    binary.left = ValueId{0};
+    binary.right = ValueId{8};
+    expect_invalid(program, "undefined value %v8");
+}
+
+TEST(IRUsesTest, UndefinedStoreOperand) {
+    auto program = make_parameter_program();
+    program.functions[0].blocks[0].instructions.push_back(StoreLocal{LocalId{0}, ValueId{7}});
+    expect_invalid(program, "undefined value %v7");
+}
+
+TEST(IRUsesTest, UndefinedSecondCallArgument) {
+    auto program = make_parameter_program();
+    program.functions[0].blocks[0].instructions = {
+        ConstI64{ValueId{0}, 3},
+        Call{std::nullopt, FunctionId{0}, {ValueId{0}, ValueId{7}}}
+    };
+    expect_invalid(program, "undefined value %v7");
+}
+
+TEST(IRUsesTest, UndefinedBranchCondition) {
+    auto program = make_conditional_program();
+    program.functions[0].blocks[0].instructions.clear();
+    expect_invalid(program, "undefined value %v0");
+}
+
+TEST(IRUsesTest, UndefinedReturnValue) {
+    auto program = make_valid_program();
+    program.functions[0].return_type = IRType::I64;
+    program.functions[0].blocks[0].terminator = ReturnTerminator{ValueId{7}};
+    expect_invalid(program, "undefined value %v7");
+}
+
+TEST(IRUsesTest, PreviousFunctionCannotSupplyAnOperand) {
+    auto program = make_call_program();
+    // Both functions originally define %v0. Remove only the callee's definition.
+    program.functions[1].blocks[0].instructions.clear();
+    expect_invalid(program, "undefined value %v0");
+}
+
+TEST(IRUsesTest, EarlierUseInSameBlock) {
+    auto program = make_valid_program();
+    program.functions[0].blocks[0].instructions = {
+        Unary{ValueId{1}, UnaryOp::Negate, ValueId{0}},
+        ConstI64{ValueId{0}, 3}
+    };
+    expect_invalid(program, "use before definition of %v0");
+}
+
+TEST(IRUsesTest, InstructionCannotConsumeItsOwnResult) {
+    auto program = make_valid_program();
+    program.functions[0].blocks[0].instructions.push_back(
+        Unary{ValueId{0}, UnaryOp::Negate, ValueId{0}}
+    );
+    expect_invalid(program, "use before definition of %v0");
+}
+
+TEST(IRUsesTest, TerminatorCanUseFinalInstructionResult) {
+    auto program = make_valid_program();
+    auto& function = program.functions[0];
+    function.return_type = IRType::I64;
+    function.blocks[0].instructions = {
+        ConstI64{ValueId{0}, 7},
+        Binary{ValueId{1}, BinaryOp::Add, ValueId{0}, ValueId{0}}
+    };
+    function.blocks[0].terminator = ReturnTerminator{ValueId{1}};
+    expect_valid(program);
+}
+
+TEST(IRUsesTest, BlockStorageOrderCanDifferFromExecutionOrder) {
+    auto program = make_valid_program();
+    auto& function = program.functions[0];
+    function.return_type = IRType::I64;
+    auto& blocks = function.blocks;
+    blocks.push_back(return_block(1));
+    blocks.push_back(return_block(2));
+    blocks[1].terminator = ReturnTerminator{ValueId{7}};
+
+    // Execution visits bb2 before bb1, despite their order in the vector.
+    blocks[0].terminator = BranchTerminator{BlockId{2}};
+    blocks[2].instructions.push_back(ConstI64{ValueId{7}, 42});
+    blocks[2].terminator = BranchTerminator{BlockId{1}};
+
+    ASSERT_EQ(blocks[2].instructions.size(), 1u);
+    const auto* constant = std::get_if<ConstI64>(&blocks[2].instructions[0]);
+    ASSERT_NE(constant, nullptr);
+    EXPECT_EQ(constant->result, ValueId{7});
+    for (const auto index : {0u, 2u}) {
+        ASSERT_TRUE(blocks[index].terminator.has_value());
+        const auto* branch = std::get_if<BranchTerminator>(&*blocks[index].terminator);
+        ASSERT_NE(branch, nullptr);
+        EXPECT_EQ(branch->target, index == 0u ? BlockId{2} : BlockId{1});
+    }
+    expect_valid(program);
+}
+
+TEST(IRTypesTest, StoreMustMatchLocalType) {
+    auto program = make_parameter_program();
+    program.functions[0].blocks[0].instructions = {
+        LoadLocal{ValueId{0}, LocalId{1}},
+        StoreLocal{LocalId{0}, ValueId{0}}
+    };
+    expect_invalid(program, "store value type");
+}
+
+TEST(IRTypesTest, UnaryOperandMustMatchOperator) {
+    auto program = make_valid_program();
+    auto& instructions = program.functions[0].blocks[0].instructions;
+    instructions = {
+        ConstBool{ValueId{0}, true},
+        Unary{ValueId{1}, UnaryOp::Negate, ValueId{0}}
+    };
+    expect_invalid(program, "invalid unary operand type");
+    instructions[0] = ConstI64{ValueId{0}, 1};
+    std::get<Unary>(instructions[1]).op = UnaryOp::LogicalNot;
+    expect_invalid(program, "invalid unary operand type");
+}
+
+TEST(IRTypesTest, ArithmeticAndOrderingRequireIntegers) {
+    auto program = make_valid_program();
+    auto& instructions = program.functions[0].blocks[0].instructions;
+    instructions = {
+        ConstI64{ValueId{0}, 1},
+        ConstBool{ValueId{1}, true},
+        Binary{ValueId{2}, BinaryOp::Add, ValueId{0}, ValueId{1}}
+    };
+    expect_invalid(program, "two i64 operands");
+    instructions[2] = Binary{ValueId{2}, BinaryOp::Less, ValueId{1}, ValueId{0}};
+    expect_invalid(program, "two i64 operands");
+}
+
+TEST(IRTypesTest, EqualityAcceptsBooleansButRejectsMixedTypes) {
+    auto program = make_valid_program();
+    auto& function = program.functions[0];
+    function.return_type = IRType::Bool;
+    auto& block = function.blocks[0];
+    block.instructions = {
+        ConstBool{ValueId{0}, true},
+        ConstBool{ValueId{1}, false},
+        Binary{ValueId{2}, BinaryOp::NotEqual, ValueId{0}, ValueId{1}}
+    };
+    block.terminator = ReturnTerminator{ValueId{2}};
+    ASSERT_NO_FATAL_FAILURE(expect_valid(program));
+    block.instructions[1] = ConstI64{ValueId{1}, 0};
+    expect_invalid(program, "equality requires matching");
+}
+
+TEST(IRTypesTest, CallArgumentCount) {
+    auto program = make_parameter_program();
+    auto& instructions = program.functions[0].blocks[0].instructions;
+    instructions = {
+        ConstI64{ValueId{0}, 3},
+        ConstBool{ValueId{1}, true},
+        Call{std::nullopt, FunctionId{0}, {ValueId{0}}}
+    };
+    expect_invalid(program, "wrong argument count");
+    auto& arguments = std::get<Call>(instructions[2]).arguments;
+    arguments.push_back(ValueId{1});
+    ASSERT_NO_FATAL_FAILURE(expect_valid(program));
+    arguments.push_back(ValueId{1});
+    expect_invalid(program, "wrong argument count");
+}
+
+TEST(IRTypesTest, SecondCallArgumentType) {
+    auto program = make_parameter_program();
+    program.functions[0].blocks[0].instructions = {
+        ConstI64{ValueId{0}, 3},
+        Call{std::nullopt, FunctionId{0}, {ValueId{0}, ValueId{0}}}
+    };
+    expect_invalid(program, "wrong type for argument 1");
+}
+
+TEST(IRTypesTest, BranchRequiresBoolean) {
+    auto program = make_conditional_program();
+    program.functions[0].blocks[0].instructions[0] = ConstI64{ValueId{0}, 1};
+    expect_invalid(program, "branch condition must be bool");
+}
+
+TEST(IRTypesTest, VoidReturnCannotHaveValue) {
+    auto program = make_valid_program();
+    auto& block = program.functions[0].blocks[0];
+    block.instructions.push_back(ConstI64{ValueId{0}, 1});
+    block.terminator = ReturnTerminator{ValueId{0}};
+    expect_invalid(program, "void function returns a value");
+}
+
+TEST(IRTypesTest, NonVoidReturnRequiresValue) {
+    auto program = make_valid_program();
+    program.functions[0].return_type = IRType::I64;
+    expect_invalid(program, "missing return value");
+}
+
+TEST(IRTypesTest, CallResultTypeComesFromCallee) {
+    auto program = make_call_program();
+    auto& caller = program.functions[0];
+    caller.return_type = IRType::I64;
+    caller.blocks[0].terminator = ReturnTerminator{ValueId{0}};
+    ASSERT_NO_FATAL_FAILURE(expect_valid(program));
+    caller.return_type = IRType::Bool;
+    expect_invalid(program, "wrong return value type");
 }
 
 } // namespace
