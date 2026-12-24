@@ -19,6 +19,7 @@ add_library(
     src/semantic/semantic_analyzer.cpp
     src/ir/ir_printer.cpp
     src/ir/ir_lowering.cpp
+    src/ir/ir_verifier.cpp
 )
 
 target_include_directories(
@@ -203,5 +204,18 @@ if(BUILD_TESTING)
     )
 
     gtest_discover_tests(ir_lowering_tests)
+
+    # IR Verifier Tests
+
+    add_executable(ir_verifier_tests
+        tests/ir_verifier_tests.cpp
+    )
+
+    target_link_libraries(ir_verifier_tests PRIVATE
+        compiler_core
+        GTest::gtest_main
+    )
+
+    gtest_discover_tests(ir_verifier_tests)
 
 endif()

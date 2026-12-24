@@ -1,6 +1,7 @@
 #include "compiler/ir/ir.hpp"
 #include "compiler/ir/ir_lowering.hpp"
 #include "compiler/ir/ir_printer.hpp"
+#include "compiler/ir/ir_verifier.hpp"
 
 #include "compiler/lexer/lexer.hpp"
 #include "compiler/parser/parser.hpp"
@@ -63,6 +64,11 @@ void expect_lowering(const std::string& source, const std::string& expected) {
 
     compiler::ir::IRLowerer lowerer;
     auto ir = lowerer.lower_program(ast);
+
+    if (auto error = compiler::ir::verify_ir(ir)) {
+        FAIL() << "Invalid lowered IR: " << error->message
+               << "\nSource:\n" << source;
+    }
 
     const std::string actual = compiler::ir::dump_ir(ir);
 
